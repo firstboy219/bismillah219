@@ -295,6 +295,40 @@ export default function Login({ onLogin }: LoginProps) {
     setError('');
     setLoading(true);
 
+    // --- BYPASS LOGIC: DUMMY ACCOUNTS (NO DB CHECK) ---
+    // Memenuhi request: user: admin/123 dan user: user/123
+    if ((username === 'admin' && password === '123') || (username === 'user' && password === '123')) {
+        const isAdm = username === 'admin';
+        const dummyId = isAdm ? 'u1' : 'u2';
+        const dummyRole = isAdm ? 'admin' : 'user';
+        
+        setTimeout(() => {
+            // 1. Set Dummy Token
+            localStorage.setItem('paydone_session_token', `dummy-bypass-${Date.now()}`);
+            
+            // 2. Ensure Local DB has this user (Prevent Crash on Dashboard Load)
+            const localUsers = getAllUsers();
+            if (!localUsers.find(u => u.id === dummyId)) {
+                addUser({
+                    id: dummyId,
+                    username: username,
+                    email: `${username}@paydone.id`,
+                    password: '123',
+                    role: dummyRole,
+                    status: 'active',
+                    createdAt: new Date().toISOString()
+                });
+            }
+
+            // 3. Login Success
+            onLogin(dummyRole, dummyId);
+            addLogEntry(dummyRole, username, 'Login', 'Authorized via Dummy Bypass', 'Security');
+            navigate(isAdm ? '/admin' : '/app');
+            setLoading(false);
+        }, 500); // Simulasi delay kecil
+        return;
+    }
+
     try {
         const config = getConfig();
         const baseUrl = config.backendUrl?.replace(/\/$/, '') || '';
@@ -338,10 +372,15 @@ export default function Login({ onLogin }: LoginProps) {
                             });
                             
                             if (seedRes.ok) {
+                                // Wait briefly for DB commit
+                                await new Promise(r => setTimeout(r, 1000));
+                                
                                 // Retry Login
                                 const retryData = await executeLogin();
                                 await handleLoginSuccess(retryData.user, password);
                                 return;
+                            } else {
+                                console.error("Auto-seed failed with status:", seedRes.status);
                             }
                         } catch (seedErr) {
                             console.error("Auto-seed failed:", seedErr);
@@ -506,7 +545,6 @@ export default function Login({ onLogin }: LoginProps) {
         <div className="bg-white p-8 rounded-2xl border border-slate-200 shadow-xl shadow-slate-200/50">
           <form className="space-y-6" onSubmit={handleManualSubmit}>
             
-            {/* Error Message */}
             {error && (
               <div className="p-3 text-sm text-red-600 bg-red-50 border border-red-100 rounded-lg flex flex-col gap-2">
                 <div className="flex items-center gap-2">

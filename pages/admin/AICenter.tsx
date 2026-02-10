@@ -199,10 +199,10 @@ export default function AICenter() {
     const handleAutoFix = () => {
         if (!config) return;
         
-        // Scenario A: Model Issue -> Downgrade/Upgrade
+        // Scenario A: Model Issue -> Switch to recommended gemini-3-flash-preview
         if (logs.some(l => l.msg.includes("MODEL ERROR"))) {
-            addLog("Auto-Fix: Switching to stable model 'gemini-2.0-flash-exp'...", 'warning');
-            const newConfig = { ...config, model: 'gemini-2.0-flash-exp' };
+            addLog("Auto-Fix: Switching to stable model 'gemini-3-flash-preview'...", 'warning');
+            const newConfig = { ...config, model: 'gemini-3-flash-preview' };
             setConfig(newConfig);
             saveAgentConfig(newConfig);
             setTimeout(() => runDiagnostics(), 1000); // Re-run
@@ -274,9 +274,7 @@ export default function AICenter() {
                                         onChange={(e) => setConfig({...config, model: e.target.value})}
                                     >
                                         <option value="gemini-3-flash-preview">Gemini 3.0 Flash</option>
-                                        <option value="gemini-2.0-flash-exp">Gemini 2.0 Flash</option>
-                                        <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
-                                        <option value="gemini-1.5-flash">Gemini 1.5 Flash</option>
+                                        <option value="gemini-3-pro-preview">Gemini 3.0 Pro</option>
                                     </select>
                                     <button 
                                         onClick={handleSave} 

@@ -83,7 +83,8 @@ const callAgent = async (agentId: string, userPrompt: string, contextData: strin
 
     const agentConfig = getAgentConfig(agentId);
     const systemInstruction = agentConfig ? agentConfig.systemInstruction : "You are a helpful assistant.";
-    const model = agentConfig ? agentConfig.model : "gemini-1.5-flash";
+    // Updated fallback model to gemini-3-flash-preview as per guidelines
+    const model = agentConfig ? agentConfig.model : "gemini-3-flash-preview";
 
     const fullPrompt = contextData ? `CONTEXT DATA:\n${contextData}\n\nUSER PROMPT:\n${userPrompt}` : userPrompt;
 

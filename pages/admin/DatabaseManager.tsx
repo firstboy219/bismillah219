@@ -1,513 +1,401 @@
 
 import React, { useState, useEffect } from 'react';
 import { getDB, exportDBToJson, importDBFromJson, DBSchema, getConfig, saveConfig } from '../../services/mockDb';
-import { Database, Download, Upload, Search, RefreshCw, CloudLightning, Check, AlertTriangle, Server, Save, FileCode, Copy, ChevronDown, ChevronUp, ScanLine, Info, CheckCircle, Wand2, FlaskConical, Terminal, Settings } from 'lucide-react';
+import { saveGlobalConfigToCloud, fetchGlobalConfigFromCloud } from '../../services/cloudSync';
+import { adminExecuteSql } from '../../services/api';
+import { Database, Download, Upload, Search, RefreshCw, CloudLightning, Check, AlertTriangle, Server, Save, FileCode, Copy, ChevronDown, ChevronUp, ScanLine, Info, CheckCircle, CheckCircle2, Wand2, FlaskConical, Terminal, Settings, Link as LinkIcon, ToggleLeft, ToggleRight, Box, Layers, Ghost, DatabaseZap, XCircle, ArrowRight, Sparkles, Zap, Microscope, Eye, Table as TableIcon, FileJson, Database as DbIcon, FileSearch, ShieldCheck, Globe, WifiOff, HardDrive, Wifi } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
+
+interface ColumnReport {
+    name: string;
+    expectedType: string;
+    actualType: string | null;
+    status: 'match' | 'missing';
+}
+
+interface TableReport {
+    tableName: string;
+    status: 'synced' | 'drift' | 'missing_table' | 'offline';
+    columns: ColumnReport[];
+    localCount: number;
+    cloudCount: number;
+}
 
 export default function DatabaseManager() {
   const [dbData, setDbData] = useState<DBSchema | null>(null);
-  const [activeTab, setActiveTab] = useState<'local' | 'cloud'>('local');
+  const [activeTab, setActiveTab] = useState<'local' | 'cloud'>('cloud');
   const [activeCollection, setActiveCollection] = useState<keyof DBSchema>('debts');
-  const [filterQuery, setFilterQuery] = useState('');
-  const [filteredData, setFilteredData] = useState<any[]>([]);
   
   const navigate = useNavigate();
 
   const [sqlConfig, setSqlConfig] = useState({
-    backendUrl: '',
+    backendUrl: 'https://api.cosger.online',
     gcpSqlInstance: '',
     dbUser: '',
     dbPass: '',
-    dbName: ''
+    dbName: '',
+    apiCaseConvention: 'snake_case'
   });
   
   const [isSyncing, setIsSyncing] = useState(false);
-  const [connectionStatus, setConnectionStatus] = useState<'unknown' | 'success' | 'error'>('unknown');
-  const [statusMessage, setStatusMessage] = useState('');
-  const [showSchema, setShowSchema] = useState(false);
-  const [schemaCopied, setSchemaCopied] = useState(false);
-  const [generatedSchemaScript, setGeneratedSchemaScript] = useState('');
+  const [isCloudAvailable, setIsCloudAvailable] = useState<boolean | null>(null);
+  const [connStatus, setConnStatus] = useState<string>('Initializing...');
 
-  // Schema Audit State
+  // Audit State
   const [isAuditing, setIsAuditing] = useState(false);
-  const [auditResult, setAuditResult] = useState<{ status: 'synced'|'drift', details: string[], tables: any, fixScript: string } | null>(null);
-
-  // --- HELPER: SQL TYPE INFERENCE ---
-  const mapTypeToSQL = (val: any): string => {
-      if (typeof val === 'number') return 'NUMERIC';
-      if (typeof val === 'boolean') return 'BOOLEAN';
-      if (typeof val === 'object') return 'JSONB'; // Arrays/Objects -> JSONB
-      // Date detection (ISO String)
-      if (typeof val === 'string' && val.match(/^\d{4}-\d{2}-\d{2}/)) return 'DATE';
-      return 'VARCHAR(255)';
-  };
+  const [auditError, setAuditError] = useState<{ message: string; type: string } | null>(null);
+  const [tableReports, setTableReports] = useState<Record<string, TableReport>>({});
+  const [selectedProofTable, setSelectedProofTable] = useState<string | null>(null);
+  
+  const [isFetchingSample, setIsFetchingSample] = useState(false);
+  const [cloudSample, setCloudSample] = useState<any[] | null>(null);
 
   const camelToSnake = (str: string) => str.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
 
-  const refreshData = () => {
+  const refreshData = async () => {
     const data = getDB();
     setDbData(data);
+    const finalConfig = data.config;
+    const url = finalConfig.backendUrl || 'https://api.cosger.online';
+    
     setSqlConfig({
-      backendUrl: data.config.backendUrl || '',
-      gcpSqlInstance: data.config.gcpSqlInstance || '',
-      dbUser: data.config.dbUser || 'postgres',
-      dbPass: data.config.dbPass || '',
-      dbName: data.config.dbName || 'paydone_db'
+      backendUrl: url,
+      gcpSqlInstance: finalConfig.gcpSqlInstance || '',
+      dbUser: finalConfig.dbUser || 'postgres',
+      dbPass: finalConfig.dbPass || '',
+      dbName: finalConfig.dbName || 'paydone_db',
+      apiCaseConvention: finalConfig.apiCaseConvention || 'snake_case'
     });
-    // Generate initial static schema based on local data
-    generateSQLFromLocalData(data);
+    checkConnectivity(url);
+  };
+
+  const checkConnectivity = async (url: string) => {
+      setConnStatus('Testing Handshake...');
+      if (!url) { setIsCloudAvailable(false); setConnStatus('URL Missing'); return; }
+      
+      const baseUrl = url.replace(/\/$/, '');
+      try {
+          const res = await fetch(`${baseUrl}/api/health`, { 
+              method: 'GET',
+              mode: 'cors',
+              headers: { 'Accept': 'application/json' }
+          });
+          
+          if (res.ok) {
+              setIsCloudAvailable(true);
+              setConnStatus('Handshake OK (Cloud Active)');
+          } else {
+              setIsCloudAvailable(false);
+              setConnStatus(`Server Error ${res.status}`);
+          }
+      } catch (e: any) {
+          console.warn("[CONN] Handshake Failed:", e);
+          setIsCloudAvailable(false);
+          setConnStatus(e.message === 'Failed to fetch' ? 'CORS or Connection Blocked' : e.message);
+      }
   };
 
   useEffect(() => { refreshData(); }, []);
 
-  useEffect(() => {
-    if (dbData && dbData[activeCollection]) {
-      let data = dbData[activeCollection] as any[];
-      if (activeCollection === 'allocations' && !Array.isArray(data)) { data = Object.values(data).flat(); }
-      if (filterQuery) {
-        try { data = data.filter(item => JSON.stringify(item).toLowerCase().includes(filterQuery.toLowerCase())); } catch (e) {}
-      }
-      setFilteredData(data);
-    }
-  }, [dbData, activeCollection, filterQuery]);
-
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]; if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      if (importDBFromJson(event.target?.result as string)) { alert('Database restored!'); refreshData(); }
-      else { alert('Invalid JSON.'); }
-    };
-    reader.readAsText(file);
-  };
-
-  const handleSaveConfig = (e: React.FormEvent) => {
+  const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    saveConfig({ backendUrl: sqlConfig.backendUrl, gcpSqlInstance: sqlConfig.gcpSqlInstance, dbUser: sqlConfig.dbUser, dbPass: sqlConfig.dbPass, dbName: sqlConfig.dbName });
-    alert("Konfigurasi Database Disimpan!");
+    const newConfig = { ...sqlConfig };
+    saveConfig(newConfig);
+    const success = await saveGlobalConfigToCloud('app_settings', newConfig);
+    if(success) alert("Konfigurasi Disimpan!");
+    else alert("Tersimpan secara lokal. Gagal update Cloud.");
+    checkConnectivity(sqlConfig.backendUrl);
   };
 
-  // --- SMART SCHEMA GENERATOR (Full Create Script) ---
-  const generateSQLFromLocalData = (currentDB: DBSchema) => {
-      let sql = "-- FULL SCHEMA BASED ON LOCAL DATA --\n\n";
-
-      const collections: { key: keyof DBSchema, table: string }[] = [
-          { key: 'users', table: 'users' },
-          { key: 'debts', table: 'debts' },
-          { key: 'debtInstallments', table: 'debt_installments' },
-          { key: 'incomes', table: 'incomes' },
-          { key: 'dailyExpenses', table: 'daily_expenses' },
-          { key: 'tasks', table: 'tasks' },
-          { key: 'paymentRecords', table: 'payment_records' },
-          { key: 'sinkingFunds', table: 'sinking_funds' }
-      ];
-
-      collections.forEach(({ key, table }) => {
-          const data = currentDB[key] as any[];
-          if (!Array.isArray(data) || data.length === 0) {
-              sql += `-- Table ${table} (No local data to infer structure)\n`;
-              return;
-          }
-
-          const sample = data[0];
-          const columns = Object.keys(sample).map(k => {
-              const colName = camelToSnake(k);
-              const type = mapTypeToSQL(sample[k]);
-              
-              let constraints = "";
-              if (k === 'id') constraints = "PRIMARY KEY";
-              
-              return `    ${colName} ${type} ${constraints}`;
-          });
-
-          sql += `CREATE TABLE IF NOT EXISTS ${table} (\n${columns.join(',\n')}\n);\n\n`;
-      });
-
-      sql += `CREATE TABLE IF NOT EXISTS sync_data (\n    id SERIAL PRIMARY KEY,\n    collection_name VARCHAR(50),\n    data JSONB,\n    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);`;
-
-      setGeneratedSchemaScript(sql);
+  const fetchPhysicalProof = async (table: string) => {
+      if (!isCloudAvailable) { alert("Backend tidak terdeteksi online."); return; }
+      setIsFetchingSample(true);
+      setCloudSample(null);
+      try {
+          const baseUrl = sqlConfig.backendUrl.replace(/\/$/, '');
+          const res = await fetch(`${baseUrl}/api/admin/raw-sample/${table}?t=${Date.now()}`);
+          if (res.ok) {
+              const data = await res.json();
+              setCloudSample(data.records);
+          } else { throw new Error("Gagal mengambil data riil."); }
+      } catch (e: any) {
+          alert(`Gagal: ${e.message}`);
+      } finally { setIsFetchingSample(false); }
   };
 
-  const handleRegenerateSchema = () => {
-      const db = getDB();
-      generateSQLFromLocalData(db);
-      setShowSchema(true);
-      alert("Schema SQL berhasil diperbarui berdasarkan struktur data lokal saat ini!");
-  };
-
-  const handleCopySchema = () => {
-      navigator.clipboard.writeText(generatedSchemaScript);
-      setSchemaCopied(true);
-      setTimeout(() => setSchemaCopied(false), 2000);
-  };
-
-  const handleCopyFixScript = () => {
-      if (auditResult?.fixScript) {
-          navigator.clipboard.writeText(auditResult.fixScript);
-          alert("Fix Query Copied!");
-      }
-  };
-
-  const handleSyncToCloud = async () => {
-    if (!window.confirm("Overwrite Cloud SQL with Local Data?")) return;
-    setIsSyncing(true); setStatusMessage('Preparing...');
-    try {
-      const db = getDB();
-      const baseUrl = sqlConfig.backendUrl.replace(/\/$/, '');
-      const payload = {
-          users: db.users,
-          debts: db.debts,
-          debtInstallments: db.debtInstallments,
-          incomes: db.incomes,
-          tasks: db.tasks,
-          dailyExpenses: db.dailyExpenses,
-          paymentRecords: db.paymentRecords,
-          sinkingFunds: db.sinkingFunds
-      };
-      
-      const adminId = localStorage.getItem('paydone_active_user') || 'admin';
-      const token = localStorage.getItem('paydone_session_token') || '';
-
-      const response = await fetch(`${baseUrl}/api/sync`, { 
-          method: 'POST', 
-          headers: { 
-              'Content-Type': 'application/json',
-              'x-user-id': adminId,
-              'x-session-token': token
-          }, 
-          body: JSON.stringify(payload) 
-      });
-      const result = await response.json();
-      if (response.ok) { setConnectionStatus('success'); setStatusMessage(result.message); alert("Sync Success!"); }
-      else { throw new Error(result.error); }
-    } catch (error: any) { setConnectionStatus('error'); setStatusMessage(error.message); } finally { setIsSyncing(false); }
-  };
-
-  const handleSeedCloud = async () => {
-    if (!window.confirm("WARNING: Ini akan mengisi Cloud SQL dengan data dummy. Lanjutkan?")) return;
-    setIsSyncing(true);
-    setStatusMessage('Seeding Dummy Data...');
-    try {
-        const baseUrl = sqlConfig.backendUrl.replace(/\/$/, '');
-        if (!baseUrl) throw new Error("Backend URL belum disetting.");
-
-        const token = localStorage.getItem('paydone_session_token') || `sess-${Date.now()}-seed`;
-        const adminId = localStorage.getItem('paydone_active_user') || 'u_admin';
-
-        // DYNAMIC SEEDING: Use the current admin ID to prevent mismatch errors
-        const seedPayload = {
-            users: [{ 
-                id: adminId, 
-                username: 'admin', 
-                email: 'admin@paydone.id', 
-                role: 'admin', 
-                status: 'active', 
-                password: '123', 
-                createdAt: new Date().toISOString(),
-                sessionToken: token, // Important for login persistence
-                lastLogin: new Date().toISOString()
-            }],
-            debts: [{ 
-                id: `d-${Date.now()}`, 
-                userId: adminId, 
-                name: 'KPR Seeding Test', 
-                type: 'KPR', 
-                originalPrincipal: 500000000, 
-                totalLiability: 750000000, 
-                monthlyPayment: 3500000, 
-                remainingPrincipal: 480000000, 
-                interestRate: 8.5, 
-                startDate: '2023-01-01', 
-                endDate: '2038-01-01', 
-                dueDate: 5, 
-                bankName: 'BCA',
-                interestStrategy: 'FIXED',
-                stepUpSchedule: [] 
-            }]
-        };
-
-        const res = await fetch(`${baseUrl}/api/sync`, { 
-            method: 'POST', 
-            headers: { 
-                'Content-Type': 'application/json',
-                'x-user-id': adminId,
-                'x-session-token': token
-            }, 
-            body: JSON.stringify(seedPayload) 
-        });
-        
-        if (res.ok) { 
-            setConnectionStatus('success'); 
-            setStatusMessage('Seeding Complete!'); 
-            alert("Database seeded successfully!"); 
-        } else { 
-            // Better Error Handling for 403/500
-            const text = await res.text();
-            let errMsg = text;
-            try {
-                const json = JSON.parse(text);
-                errMsg = json.error || text;
-            } catch (e) {}
-            
-            throw new Error(`Server Error ${res.status}: ${errMsg}`);
-        }
-    } catch (e: any) { 
-        console.error("Seed Error:", e);
-        setConnectionStatus('error'); 
-        setStatusMessage(e.message); 
-        alert("Gagal Seeding: " + e.message); 
-    } finally { 
-        setIsSyncing(false); 
-    }
-  };
-
-  // --- SMART AUDIT LOGIC (FIXED) ---
   const handleAuditSchema = async () => {
       setIsAuditing(true);
-      setAuditResult(null);
+      setAuditError(null);
+      setTableReports({});
+      
       try {
-          let targetUrl = sqlConfig.backendUrl ? sqlConfig.backendUrl.replace(/\/$/, '') : '';
+          const baseUrl = sqlConfig.backendUrl.replace(/\/$/, '');
+          const targetUrl = `${baseUrl}/api/diagnostic`;
           
-          if (!targetUrl || targetUrl.includes('localhost')) {
-              // NO HARDCODED FALLBACK: Direct user to config
-              const confirmNav = confirm("Backend URL belum dikonfigurasi dengan benar (Missing or Localhost). \n\nSilakan atur URL Backend Server di menu Master Data -> System Configuration.\n\nKlik OK untuk menuju ke sana.");
-              if (confirmNav) {
-                  navigate('/admin/master');
-              }
-              setIsAuditing(false);
-              return;
-          }
+          console.log(`[AUDIT] Targeting: ${targetUrl}`);
+          
+          const response = await fetch(`${targetUrl}?t=${Date.now()}`, { mode: 'cors' }); 
+          if (!response.ok) throw new Error(`Endpoint ${targetUrl} mengembalikan status ${response.status}`);
+          
+          const responseJson = await response.json();
+          const liveSchema = responseJson.schema; 
+          const cloudCounts = responseJson.rowCounts || {};
+          
+          if (!liveSchema) throw new Error("Schema tidak ditemukan di response /api/diagnostic.");
 
-          const response = await fetch(`${targetUrl}/api/diagnostics`); 
-          if (!response.ok) throw new Error("Failed to fetch schema from server.");
-          
-          const data = await response.json();
-          const liveSchema = data.schema; 
-          
-          const missingTables: string[] = [];
-          let fixScript = "-- AUTO-GENERATED FIX SCRIPT --\n\n";
-          
+          const newReports: Record<string, TableReport> = {};
           const collections: { key: keyof DBSchema, table: string }[] = [
-              { key: 'users', table: 'users' },
-              { key: 'debts', table: 'debts' },
-              { key: 'debtInstallments', table: 'debt_installments' },
-              { key: 'incomes', table: 'incomes' },
-              { key: 'dailyExpenses', table: 'daily_expenses' },
-              { key: 'tasks', table: 'tasks' },
-              { key: 'paymentRecords', table: 'payment_records' },
-              { key: 'sinkingFunds', table: 'sinking_funds' }
+              { key: 'users', table: 'users' }, { key: 'debts', table: 'debts' },
+              { key: 'debtInstallments', table: 'debt_installments' }, { key: 'incomes', table: 'incomes' },
+              { key: 'dailyExpenses', table: 'daily_expenses' }, { key: 'tasks', table: 'tasks' }
           ];
 
-          const currentDB = getDB();
-
           collections.forEach(({ key, table }) => {
-              const localRows = currentDB[key] as any[];
-              if (!Array.isArray(localRows) || localRows.length === 0) return;
-              const sample = localRows[0];
+              const localRows = (dbData?.[key] as any[]) || [];
+              const tableReport: TableReport = { 
+                  tableName: table, status: 'synced', columns: [], 
+                  localCount: localRows.length, 
+                  cloudCount: cloudCounts[table] || 0 
+              };
 
               if (!liveSchema[table]) {
-                  missingTables.push(`MISSING TABLE: ${table}`);
-                  // Create Table Script
-                  const columns = Object.keys(sample).map(k => {
-                      const colName = camelToSnake(k);
-                      const type = mapTypeToSQL(sample[k]);
-                      const constraints = k === 'id' ? "PRIMARY KEY" : "";
-                      return `    ${colName} ${type} ${constraints}`;
-                  });
-                  fixScript += `CREATE TABLE IF NOT EXISTS ${table} (\n${columns.join(',\n')}\n);\n\n`;
+                  tableReport.status = 'missing_table';
               } else {
-                  const liveCols = liveSchema[table]; 
-                  
-                  Object.keys(sample).forEach(k => {
-                      const expectedName = camelToSnake(k);
-                      const match = liveCols.find((c: any) => {
-                          const cName = typeof c === 'string' ? c : c.name;
-                          return cName === expectedName;
-                      });
-
-                      if (!match) {
-                          missingTables.push(`MISSING COLUMN: ${table}.${expectedName}`);
-                          const type = mapTypeToSQL(sample[k]);
-                          fixScript += `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${expectedName} ${type};\n`;
-                      }
-                  });
+                  if (tableReport.localCount !== tableReport.cloudCount) tableReport.status = 'drift';
               }
+              newReports[table] = tableReport;
           });
 
-          setAuditResult({
-              status: missingTables.length === 0 ? 'synced' : 'drift',
-              details: missingTables,
-              tables: liveSchema,
-              fixScript: missingTables.length === 0 ? '' : fixScript
-          });
+          setTableReports(newReports);
+          setIsCloudAvailable(true);
+          setConnStatus('Diagnostic Sync Complete');
 
       } catch (e: any) {
-          alert("Audit Failed: " + e.message);
-      } finally {
-          setIsAuditing(false);
-      }
+          console.error("[AUDIT] Error:", e);
+          setAuditError({ message: e.message, type: 'network' });
+          setIsCloudAvailable(false);
+          setConnStatus(`Audit Failed: ${e.message}`);
+      } finally { setIsAuditing(false); }
   };
 
   if (!dbData) return <div>Loading...</div>;
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <div><h2 className="text-2xl font-bold text-slate-900">Database Manager</h2><p className="text-slate-500 text-sm">Local Storage Inspector & SQL Sync Config</p></div>
+      {/* HEADER */}
+      <div className="flex justify-between items-center bg-white p-6 rounded-3xl border shadow-sm">
+        <div>
+            <h2 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-3">
+                <ShieldCheck className="text-brand-600" size={28}/> Database Engine Auditor
+            </h2>
+            <p className="text-slate-500 text-sm font-medium mt-1">
+                Current Host: <span className="text-brand-600 font-mono text-xs">{sqlConfig.backendUrl}</span>
+            </p>
+        </div>
         <div className="flex gap-2">
-           <button onClick={refreshData} className="p-2 bg-white border rounded-lg"><RefreshCw size={18} /></button>
-           <button onClick={exportDBToJson} className="flex gap-2 px-4 py-2 bg-slate-900 text-white rounded-lg"><Download size={18} /> Backup JSON</button>
+            <div className={`px-4 py-2 rounded-xl border flex flex-col items-end gap-1 shadow-sm transition-colors ${isCloudAvailable ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
+                <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-slate-700">
+                    {isCloudAvailable ? <Wifi size={14} className="text-green-600" /> : <WifiOff size={14} className="text-red-600" />}
+                    {isCloudAvailable ? 'Server Connected' : 'Server Unreachable'}
+                </div>
+                <span className="text-[9px] font-mono opacity-60">{connStatus}</span>
+            </div>
+            <button onClick={refreshData} className="p-2.5 bg-slate-50 border rounded-xl hover:bg-slate-100 transition"><RefreshCw size={20} className="text-slate-600" /></button>
         </div>
       </div>
 
-      <div className="flex border-b bg-white px-2 rounded-t-xl">
-        <button onClick={() => setActiveTab('local')} className={`px-6 py-3 text-sm font-bold border-b-2 ${activeTab === 'local' ? 'border-brand-600 text-brand-600' : 'border-transparent text-slate-500'}`}>Local Data Inspector</button>
-        <button onClick={() => setActiveTab('cloud')} className={`px-6 py-3 text-sm font-bold border-b-2 ${activeTab === 'cloud' ? 'border-brand-600 text-brand-600' : 'border-transparent text-slate-500'}`}>Cloud SQL Setup</button>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 animate-fade-in">
+          {/* LEFT: INFO & CONFIG */}
+          <div className="lg:col-span-4 space-y-6">
+              <div className="bg-slate-900 rounded-[2.5rem] p-8 text-white shadow-xl relative overflow-hidden">
+                  <div className="absolute top-0 right-0 p-8 opacity-5"><CloudLightning size={120}/></div>
+                  <div className="flex items-center gap-3 mb-6 relative z-10">
+                      <div className="p-3 bg-brand-600 rounded-2xl shadow-lg shadow-brand-500/20"><HardDrive size={24}/></div>
+                      <h3 className="font-bold text-lg">Cloud Sync Bridge</h3>
+                  </div>
+                  <div className="space-y-4 relative z-10">
+                      <div className="flex items-start gap-3 bg-white/5 p-4 rounded-2xl border border-white/10">
+                          <CheckCircle2 size={16} className="text-green-400 mt-1 shrink-0" />
+                          <p className="text-xs text-slate-300 leading-relaxed">
+                            Server terdeteksi di <span className="text-white font-bold">{sqlConfig.backendUrl}</span>. 
+                            Gunakan tombol <strong>Run Sync Audit</strong> untuk verifikasi data riil di PostgreSQL.
+                          </p>
+                      </div>
+                  </div>
+              </div>
+
+              <div className="bg-white rounded-[2rem] border p-8 shadow-sm">
+                  <div className="flex items-center gap-2 mb-6">
+                      <Settings size={18} className="text-brand-600"/>
+                      <h3 className="font-black text-slate-800 text-sm uppercase tracking-widest">Network Setup</h3>
+                  </div>
+                  <form onSubmit={handleSaveConfig} className="space-y-4">
+                      <div>
+                          <label className="block text-[10px] font-black text-slate-500 uppercase mb-1.5">Backend API URL</label>
+                          <div className="relative">
+                            <input type="text" className="w-full border-2 border-slate-100 p-3.5 rounded-2xl font-mono text-xs focus:border-brand-500 outline-none transition-all" value={sqlConfig.backendUrl} onChange={e => setSqlConfig({...sqlConfig, backendUrl: e.target.value})} placeholder="https://api.cosger.online" />
+                            <Globe size={14} className="absolute right-4 top-4 text-slate-300"/>
+                          </div>
+                      </div>
+                      <button type="submit" className="w-full bg-slate-900 text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-slate-800 transition transform active:scale-95 shadow-xl">Update & Test Handshake</button>
+                  </form>
+              </div>
+          </div>
+
+          {/* RIGHT: AUDIT PANEL */}
+          <div className="lg:col-span-8 space-y-6">
+              <div className="bg-white rounded-[2.5rem] border p-8 shadow-sm relative overflow-hidden">
+                  <div className="flex justify-between items-start mb-8">
+                      <div>
+                          <h3 className="font-black text-slate-800 text-sm uppercase tracking-widest flex items-center gap-2">
+                            <ScanLine size={18} className="text-purple-600"/> Cloud SQL Records Audit
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-1">Audit koneksi fisik dan jumlah record langsung ke database Cloud.</p>
+                      </div>
+                      <button 
+                        onClick={handleAuditSchema} 
+                        disabled={isAuditing} 
+                        className="px-6 py-3 bg-brand-600 text-white font-black text-xs uppercase tracking-widest rounded-2xl hover:bg-brand-700 transition shadow-xl flex items-center gap-2 disabled:opacity-50 transform active:scale-95"
+                      >
+                          {isAuditing ? <RefreshCw className="animate-spin" size={16}/> : <CheckCircle size={16}/>}
+                          {isAuditing ? 'Auditing Cloud...' : 'Run Sync Audit'}
+                      </button>
+                  </div>
+
+                  {!isCloudAvailable && !isAuditing ? (
+                      <div className="py-20 flex flex-col items-center justify-center text-center animate-fade-in">
+                          <div className="relative mb-6">
+                            <WifiOff size={64} className="text-slate-200" />
+                            <AlertTriangle size={24} className="text-amber-500 absolute -bottom-2 -right-2 bg-white rounded-full" />
+                          </div>
+                          <h4 className="font-bold text-slate-500 uppercase tracking-widest">Connection Check Failed</h4>
+                          <p className="text-xs text-slate-400 mt-2 max-w-sm leading-relaxed">
+                            Aplikasi tidak bisa menghubungi server di <span className="font-mono">{sqlConfig.backendUrl}</span>. 
+                            Pastikan server mengizinkan akses (CORS) dari domain ini.
+                          </p>
+                          <div className="mt-6 flex gap-3">
+                            <a href={`${sqlConfig.backendUrl}/api/diagnostic`} target="_blank" rel="noreferrer" className="px-4 py-2 border rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 transition flex items-center gap-2">
+                                <Eye size={14}/> Test Endpoint Manually
+                            </a>
+                            <button onClick={() => checkConnectivity(sqlConfig.backendUrl)} className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition flex items-center gap-2">
+                                <RefreshCw size={14}/> Retry Handshake
+                            </button>
+                          </div>
+                      </div>
+                  ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-8 animate-fade-in">
+                          <div className="space-y-4">
+                              <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] flex items-center gap-2"><Database size={14}/> Database Nodes</h4>
+                              <div className="bg-slate-50 rounded-[2rem] border border-slate-100 divide-y divide-slate-200/50 overflow-hidden">
+                                  {(['users', 'debts', 'debtInstallments', 'incomes', 'dailyExpenses', 'tasks'] as const).map(key => {
+                                      const table_name = camelToSnake(key);
+                                      const report = tableReports[table_name];
+                                      const isSelected = selectedProofTable === table_name;
+                                      return (
+                                          <button 
+                                            key={key} 
+                                            onClick={() => { setSelectedProofTable(table_name); setCloudSample(null); }}
+                                            className={`w-full text-left p-5 flex items-center justify-between transition-all group ${isSelected ? 'bg-white shadow-md z-10' : 'hover:bg-white'}`}
+                                          >
+                                              <div className="flex items-center gap-4">
+                                                  <div className={`p-2.5 rounded-xl transition-all ${isSelected ? 'bg-brand-600 text-white shadow-lg' : 'bg-white text-slate-400 border shadow-sm'}`}><TableIcon size={16}/></div>
+                                                  <div>
+                                                      <p className="text-[11px] font-black text-slate-700 uppercase tracking-wide">{table_name}</p>
+                                                      {report && (
+                                                          <div className="flex items-center gap-3 mt-1">
+                                                              <span className="text-[9px] font-bold text-slate-400">LOCAL: {report.localCount}</span>
+                                                              <div className="h-1 w-1 rounded-full bg-slate-200"></div>
+                                                              <span className={`text-[9px] font-bold ${report.cloudCount > 0 ? 'text-green-600' : 'text-red-500'}`}>CLOUD: {report.cloudCount}</span>
+                                                          </div>
+                                                      )}
+                                                  </div>
+                                              </div>
+                                              {report && (
+                                                  <div className={`px-2 py-0.5 rounded-lg text-[9px] font-black uppercase ${report.status === 'synced' ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
+                                                      {report.status}
+                                                  </div>
+                                              )}
+                                          </button>
+                                      );
+                                  })}
+                              </div>
+                          </div>
+
+                          <div className="flex flex-col gap-4">
+                              <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] flex items-center gap-2"><Microscope size={14}/> Physical Proof (Live)</h4>
+                              {selectedProofTable ? (
+                                  <div className="flex-1 flex flex-col gap-4">
+                                      <button 
+                                          onClick={() => fetchPhysicalProof(selectedProofTable)}
+                                          disabled={isFetchingSample}
+                                          className="w-full py-4 bg-white border-2 border-brand-100 rounded-2xl text-brand-600 text-[10px] font-black uppercase tracking-widest hover:bg-brand-600 hover:text-white transition-all flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
+                                      >
+                                          {isFetchingSample ? <RefreshCw className="animate-spin" size={14}/> : <FileSearch size={14}/>}
+                                          Query Cloud Data Live
+                                      </button>
+                                      <div className="flex-1 bg-slate-900 rounded-[2rem] border-4 border-slate-800 shadow-2xl overflow-hidden flex flex-col min-h-[350px]">
+                                          <div className="p-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center text-[9px] font-mono text-slate-500 uppercase tracking-widest">
+                                              <span>cloud_console (~/postgresql/sample)</span>
+                                              <div className="flex gap-1.5">
+                                                  <div className="w-2 h-2 rounded-full bg-red-500/20"></div>
+                                                  <div className="w-2 h-2 rounded-full bg-green-500/20"></div>
+                                              </div>
+                                          </div>
+                                          <div className="flex-1 overflow-auto p-6 custom-scrollbar font-mono text-[11px] leading-relaxed text-green-400 bg-black">
+                                              {isFetchingSample ? (
+                                                  <div className="h-full flex flex-col items-center justify-center animate-pulse text-green-500/50">
+                                                      <Terminal size={32} className="mb-4"/>
+                                                      <span>Establishing secure tunnel...</span>
+                                                  </div>
+                                              ) : cloudSample ? (
+                                                  cloudSample.length > 0 ? (
+                                                      <pre>{JSON.stringify(cloudSample, null, 2)}</pre>
+                                                  ) : (
+                                                      <div className="h-full flex flex-col items-center justify-center text-red-400">
+                                                          <AlertTriangle size={32} className="mb-2 opacity-50" />
+                                                          <p className="font-bold">TABLE IS EMPTY</p>
+                                                          <p className="text-[10px] opacity-60 text-center mt-2 uppercase">Koneksi Berhasil, tapi data di Cloud SQL masih kosong.</p>
+                                                      </div>
+                                                  )
+                                              ) : (
+                                                  <div className="h-full flex flex-col items-center justify-center text-slate-700 text-center px-10">
+                                                      <DatabaseZap size={48} className="mb-4 opacity-20"/>
+                                                      <p className="font-bold opacity-30 tracking-widest uppercase">Select a point to inspect</p>
+                                                      <p className="text-[10px] opacity-20 mt-2">Pilih tabel di kiri untuk menarik bukti record fisik dari Cloud.</p>
+                                                  </div>
+                                              )}
+                                          </div>
+                                      </div>
+                                  </div>
+                              ) : (
+                                  <div className="flex-1 flex flex-col items-center justify-center text-center p-12 bg-slate-50 rounded-[2.5rem] border-2 border-dashed border-slate-200 opacity-50">
+                                      <div className="bg-white p-6 rounded-3xl shadow-sm mb-6 border border-slate-100"><ScanSearch size={48} className="text-slate-300"/></div>
+                                      <p className="text-[11px] font-black text-slate-500 uppercase tracking-widest leading-loose">
+                                        Select database entity<br/>to establish audit link
+                                      </p>
+                                  </div>
+                              )}
+                          </div>
+                      </div>
+                  )}
+
+                  {auditError && (
+                      <div className="mt-8 p-5 bg-red-50 border-2 border-red-100 rounded-3xl animate-fade-in flex items-start gap-4">
+                          <div className="p-2 bg-red-100 rounded-xl"><XCircle className="text-red-600" size={20}/></div>
+                          <div>
+                              <h4 className="font-black text-red-800 text-xs uppercase tracking-widest">Audit Terminal Protocol Error</h4>
+                              <p className="text-[10px] text-red-600 mt-1.5 leading-relaxed font-mono bg-white/50 p-2 rounded-lg border border-red-100">{auditError.message}</p>
+                              <p className="text-[9px] text-red-400 mt-3 font-bold uppercase">Tips: Cek apakah backend Anda sudah mendukung Diagnostic V46 dan CORS sudah di-set ke domain ini.</p>
+                          </div>
+                      </div>
+                  )}
+              </div>
+          </div>
       </div>
-
-      {activeTab === 'local' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-          <div className="lg:col-span-1 bg-white rounded-xl border shadow-sm h-fit">
-             <div className="p-4 border-b bg-slate-50 font-semibold">Collections</div>
-             <div className="p-2 space-y-1">
-               {(Object.keys(dbData) as Array<keyof DBSchema>).map(key => (
-                 <button key={key} onClick={() => setActiveCollection(key)} className={`w-full text-left px-4 py-2 rounded-lg text-sm font-medium ${activeCollection === key ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-50'}`}>
-                   <div className="flex justify-between"><span>{key}</span><span className="bg-slate-200 px-2 rounded-full text-xs">{Array.isArray(dbData[key]) ? (dbData[key] as any[]).length : 'Obj'}</span></div>
-                 </button>
-               ))}
-             </div>
-             <div className="p-4 border-t mt-4"><label className="flex gap-2 cursor-pointer"><Upload size={14} /> Restore<input type="file" className="hidden" accept=".json" onChange={handleFileUpload} /></label></div>
-          </div>
-          <div className="lg:col-span-3 space-y-4">
-             <div className="bg-white rounded-xl border p-4 flex gap-4"><Search size={20} className="text-slate-400"/><input type="text" placeholder="Filter..." className="flex-1 outline-none" value={filterQuery} onChange={(e) => setFilterQuery(e.target.value)}/></div>
-             <div className="bg-slate-900 rounded-xl border shadow-sm h-[500px] flex flex-col"><div className="p-2 bg-slate-950 text-slate-400 text-xs font-mono">view.json</div><div className="flex-1 overflow-auto p-4"><pre className="text-green-400 font-mono text-xs">{JSON.stringify(activeCollection === 'config' ? dbData.config : filteredData, null, 2)}</pre></div></div>
-          </div>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-           <div className="bg-white rounded-xl border p-6 h-fit">
-              <h3 className="font-bold mb-4 flex gap-2"><Server size={18}/> Cloud Connection</h3>
-              <form onSubmit={handleSaveConfig} className="space-y-4">
-                 <input type="text" className="w-full border p-2 rounded" value={sqlConfig.backendUrl} onChange={e => setSqlConfig({...sqlConfig, backendUrl: e.target.value})} placeholder="Backend URL" />
-                 <input type="text" className="w-full border p-2 rounded" value={sqlConfig.gcpSqlInstance} onChange={e => setSqlConfig({...sqlConfig, gcpSqlInstance: e.target.value})} placeholder="Instance Name" />
-                 <div className="grid grid-cols-2 gap-4"><input type="text" className="border p-2 rounded" value={sqlConfig.dbUser} onChange={e=>setSqlConfig({...sqlConfig,dbUser:e.target.value})} placeholder="User"/><input type="text" className="border p-2 rounded" value={sqlConfig.dbName} onChange={e=>setSqlConfig({...sqlConfig,dbName:e.target.value})} placeholder="DB Name"/></div>
-                 <input type="password" className="w-full border p-2 rounded" value={sqlConfig.dbPass} onChange={e => setSqlConfig({...sqlConfig, dbPass: e.target.value})} placeholder="Password" />
-                 <button type="submit" className="w-full bg-slate-900 text-white p-2 rounded flex justify-center gap-2"><Save size={16}/> Save Config</button>
-              </form>
-           </div>
-           
-           <div className="space-y-6">
-              
-              {/* SMART SCHEMA AUDIT WIDGET */}
-              <div className="bg-slate-50 rounded-xl border border-slate-200 p-6">
-                 <div className="flex justify-between items-start mb-4">
-                     <div>
-                         <h3 className="font-bold text-slate-900 flex items-center gap-2"><ScanLine size={18} className="text-purple-600"/> Smart Schema Audit (V45+)</h3>
-                         <p className="text-xs text-slate-500 mt-1">Smart Match: CamelCase → SnakeCase | JSON → TEXT Tolerant.</p>
-                     </div>
-                     <button onClick={handleAuditSchema} disabled={isAuditing} className="px-3 py-1.5 bg-white border shadow-sm rounded-lg text-xs font-bold hover:bg-purple-50 transition flex gap-2 items-center">
-                         {isAuditing ? <RefreshCw className="animate-spin" size={14}/> : <Check size={14}/>}
-                         Audit Now
-                     </button>
-                 </div>
-
-                 {auditResult ? (
-                     <div className={`p-4 rounded-lg border ${auditResult.status === 'synced' ? 'bg-green-100 border-green-200' : 'bg-red-50 border-red-200'}`}>
-                         <div className="flex items-center gap-2 font-bold mb-2">
-                             {auditResult.status === 'synced' ? <CheckCircle size={18} className="text-green-600"/> : <AlertTriangle size={18} className="text-red-600"/>}
-                             <span className={auditResult.status === 'synced' ? 'text-green-800' : 'text-red-800'}>
-                                 {auditResult.status === 'synced' ? 'Schema Synced' : 'Drift Detected!'}
-                             </span>
-                         </div>
-                         {auditResult.details.length > 0 ? (
-                             <div className="space-y-3">
-                                 <ul className="text-xs text-red-700 list-disc ml-4 space-y-1 font-mono">
-                                     {auditResult.details.map((d, i) => <li key={i}>{d}</li>)}
-                                 </ul>
-                                 
-                                 {/* AUTO GENERATED FIX SCRIPT BOX */}
-                                 {auditResult.fixScript && (
-                                     <div className="bg-slate-900 rounded-lg p-3 mt-3 border border-slate-700 relative group">
-                                         <div className="absolute top-2 right-2">
-                                             <button onClick={handleCopyFixScript} className="p-1 bg-white/20 text-white rounded hover:bg-white/30 text-[10px] flex items-center gap-1">
-                                                 <Copy size={12}/> Copy Fix
-                                             </button>
-                                         </div>
-                                         <div className="flex items-center gap-2 text-xs text-green-400 font-bold mb-2">
-                                             <Terminal size={14}/> SQL Repair Script
-                                         </div>
-                                         <pre className="text-[10px] text-slate-300 font-mono overflow-auto max-h-40 whitespace-pre-wrap">
-                                             {auditResult.fixScript}
-                                         </pre>
-                                     </div>
-                                 )}
-                             </div>
-                         ) : (
-                             <p className="text-xs text-green-700">All tables and columns matched the frontend definition.</p>
-                         )}
-                         {auditResult.status === 'drift' && (
-                             <div className="mt-3 pt-3 border-t border-red-200">
-                                 <p className="text-[10px] text-red-700 mb-2">Copy the script above and run it in your Cloud SQL console or Developer Tools to sync the DB.</p>
-                                 <Link to="/admin/developer" className="text-xs bg-red-600 text-white px-3 py-1.5 rounded font-bold hover:bg-red-700 inline-block">Go to Developer Console</Link>
-                             </div>
-                         )}
-                     </div>
-                 ) : (
-                     <div className="text-center py-6 text-slate-400 text-xs border-2 border-dashed border-slate-200 rounded-lg">
-                         Click "Audit Now" to verify DB integrity against Frontend.
-                     </div>
-                 )}
-              </div>
-
-              {/* GENERATED SCHEMA VIEWER */}
-              <div className="bg-white rounded-xl border overflow-hidden">
-                 <div className="w-full p-4 flex justify-between items-center bg-slate-50 font-bold text-slate-800">
-                     <div className="flex gap-2 items-center"><FileCode size={18}/><span>Full DB Definition</span></div>
-                     <div className="flex gap-2">
-                         <button onClick={handleRegenerateSchema} className="text-xs flex items-center gap-1 bg-brand-50 text-brand-600 px-3 py-1 rounded border border-brand-200 hover:bg-brand-100 transition">
-                             <Wand2 size={14}/> Update from Local
-                         </button>
-                         <button onClick={() => setShowSchema(!showSchema)} className="p-1 hover:bg-slate-200 rounded">
-                             {showSchema ? <ChevronUp size={18}/> : <ChevronDown size={18}/>}
-                         </button>
-                     </div>
-                 </div>
-                 {showSchema && (
-                     <div className="border-t">
-                         <div className="bg-slate-900 p-4 max-h-[300px] overflow-auto">
-                             <pre className="text-xs text-blue-300 font-mono">{generatedSchemaScript || '-- Click "Update from Local" to generate script --'}</pre>
-                         </div>
-                         <div className="p-2 bg-slate-100 flex justify-end">
-                             <button onClick={handleCopySchema} className="text-xs border p-2 bg-white rounded flex gap-1 items-center hover:bg-slate-50 shadow-sm">
-                                 {schemaCopied ? <Check size={14}/> : <Copy size={14}/>} {schemaCopied ? 'Copied' : 'Copy Script'}
-                             </button>
-                         </div>
-                     </div>
-                 )}
-              </div>
-              
-              <div className="grid grid-cols-2 gap-4">
-                  <div className="bg-white rounded-xl border p-6 relative overflow-hidden group">
-                      <div className="absolute top-0 right-0 p-4 opacity-10 text-brand-600 group-hover:scale-110 transition"><CloudLightning size={80}/></div>
-                      <h3 className="font-bold mb-2">Sync Local to Cloud</h3>
-                      <button onClick={handleSyncToCloud} disabled={isSyncing} className="w-full bg-brand-600 text-white py-3 rounded-xl shadow flex justify-center gap-2 hover:bg-brand-700 transition">
-                          {isSyncing ? <RefreshCw className="animate-spin"/> : <CloudLightning/>} Sync Now
-                      </button>
-                  </div>
-
-                  <div className="bg-white rounded-xl border p-6 relative overflow-hidden group border-indigo-200">
-                      <div className="absolute top-0 right-0 p-4 opacity-10 text-indigo-600 group-hover:scale-110 transition"><FlaskConical size={80}/></div>
-                      <h3 className="font-bold mb-2 text-indigo-900">Setup Awal (Dummy)</h3>
-                      <button onClick={handleSeedCloud} disabled={isSyncing} className="w-full bg-indigo-600 text-white py-3 rounded-xl shadow flex justify-center gap-2 hover:bg-indigo-700 transition">
-                          {isSyncing ? <RefreshCw className="animate-spin"/> : <Database/>} Seed Cloud DB
-                      </button>
-                  </div>
-              </div>
-
-              {statusMessage && <div className="p-4 rounded border bg-slate-900 text-green-400 text-xs font-mono">{statusMessage}</div>}
-           </div>
-        </div>
-      )}
     </div>
   );
+}
+
+function ScanSearch({size, className}: {size:number, className?:string}) {
+    return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><circle cx="12" cy="12" r="10"/><path d="m16 16-3.5-3.5"/><circle cx="10.5" cy="10.5" r="3.5"/><path d="M7 2h10"/><path d="M12 2v2"/><path d="M7 22h10"/><path d="M12 22v-2"/></svg>
 }

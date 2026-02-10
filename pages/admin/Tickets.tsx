@@ -1,13 +1,16 @@
 
 import React, { useState, useEffect } from 'react';
-import { getDB, saveDB } from '../../services/mockDb';
+import { getDB, saveDB, getConfig } from '../../services/mockDb';
 import { Ticket } from '../../types';
-import { Ticket as TicketIcon, Plus, Filter, Search, MoreVertical, AlertCircle, CheckCircle2, Clock, Trash2, Edit2, X, MessageSquare, Archive, CheckSquare, Zap, Wrench, PlayCircle, Loader2, Terminal, RotateCcw } from 'lucide-react';
+import { Ticket as TicketIcon, Plus, Filter, Search, MoreVertical, AlertCircle, CheckCircle2, Clock, Trash2, Edit2, X, MessageSquare, Archive, CheckSquare, Zap, Wrench, PlayCircle, Loader2, Terminal, RotateCcw, Cloud, CloudOff, RefreshCw } from 'lucide-react';
+import { pullUserDataFromCloud, pushPartialUpdate } from '../../services/cloudSync';
 
 export default function Tickets() {
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [activeTab, setActiveTab] = useState<'active' | 'resolved'>('active');
   const [filterStatus, setFilterStatus] = useState<string>('all');
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [dataSource, setDataSource] = useState<'cloud' | 'local'>('local');
   
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -29,9 +32,49 @@ export default function Tickets() {
     refreshTickets();
   }, []);
 
-  const refreshTickets = () => {
-    const db = getDB();
-    setTickets(db.tickets || []);
+  const refreshTickets = async () => {
+    setIsSyncing(true);
+    const config = getConfig();
+    const adminId = localStorage.getItem('paydone_active_user') || 'admin';
+    
+    if (config.backendUrl) {
+        try {
+            const data = await pullUserDataFromCloud(adminId, true);
+            if (data && data.tickets) {
+                setTickets(data.tickets);
+                setDataSource('cloud');
+                
+                // Update local storage to match cloud
+                const db = getDB();
+                db.tickets = data.tickets;
+                saveDB(db);
+            } else {
+                fallbackLocal();
+            }
+        } catch (e) {
+            console.error("Cloud ticket fetch failed", e);
+            fallbackLocal();
+        }
+    } else {
+        fallbackLocal();
+    }
+    setIsSyncing(false);
+  };
+
+  const fallbackLocal = () => {
+      const db = getDB();
+      setTickets(db.tickets || []);
+      setDataSource('local');
+  };
+
+  const syncToCloud = async (newTickets: Ticket[]) => {
+      const adminId = localStorage.getItem('paydone_active_user') || 'admin';
+      const config = getConfig();
+      if (config.backendUrl) {
+          setIsSyncing(true);
+          await pushPartialUpdate(adminId, { tickets: newTickets });
+          setIsSyncing(false);
+      }
   };
 
   const filteredTickets = tickets.filter(t => {
@@ -71,23 +114,34 @@ export default function Tickets() {
       const db = getDB();
       const newTickets = [...(db.tickets || [])];
 
+      let updatedTicket: Ticket;
+
       if (editingId) {
           const idx = newTickets.findIndex(t => t.id === editingId);
           if (idx !== -1) {
-              newTickets[idx] = { ...newTickets[idx], ...formData };
+              updatedTicket = { ...newTickets[idx], ...formData };
+              newTickets[idx] = updatedTicket;
+          } else {
+              // Fallback if not found in array (shouldn't happen)
+              updatedTicket = { id: editingId, ...formData } as Ticket;
           }
       } else {
-          const newTicket: Ticket = {
+          updatedTicket = {
               id: `tkt-${Date.now()}`,
               createdAt: new Date().toISOString(),
-              ...formData
+              ...formData,
+              userId: 'admin' // Explicitly set user
           };
-          newTickets.unshift(newTicket);
+          newTickets.unshift(updatedTicket);
       }
 
       db.tickets = newTickets;
       saveDB(db);
       setTickets(newTickets);
+      
+      // Trigger Cloud Sync for this ticket
+      syncToCloud([updatedTicket]);
+
       setIsModalOpen(false);
   };
 
@@ -96,14 +150,17 @@ export default function Tickets() {
       if (!resolvingId) return;
 
       const db = getDB();
+      let updatedTicket: Ticket | undefined;
+      
       const newTickets = db.tickets.map(t => {
           if (t.id === resolvingId) {
-              return { 
+              updatedTicket = { 
                   ...t, 
                   status: 'resolved', 
                   resolvedAt: new Date().toISOString(),
                   resolutionNote: resolutionNote 
               } as Ticket;
+              return updatedTicket;
           }
           return t;
       });
@@ -111,6 +168,9 @@ export default function Tickets() {
       db.tickets = newTickets;
       saveDB(db);
       setTickets(newTickets);
+      
+      if (updatedTicket) syncToCloud([updatedTicket]);
+
       setIsResolveModalOpen(false);
       setResolutionNote('');
   };
@@ -171,9 +231,11 @@ export default function Tickets() {
 
           // Update DB
           const db = getDB();
+          let fixedTicket: Ticket | undefined;
+          
           const newTickets = db.tickets.map(t => {
               if (t.id === ticket.id) {
-                  return { 
+                  fixedTicket = { 
                       ...t, 
                       status: 'resolved', 
                       resolvedAt: new Date().toISOString(),
@@ -182,6 +244,7 @@ export default function Tickets() {
                       backupData: JSON.stringify(t), // Store backup state for rollback
                       isRolledBack: false
                   } as Ticket;
+                  return fixedTicket;
               }
               return t;
           });
@@ -189,6 +252,8 @@ export default function Tickets() {
           db.tickets = newTickets;
           saveDB(db);
           setTickets(newTickets);
+          
+          if (fixedTicket) syncToCloud([fixedTicket]);
           
       } catch (e) {
           addLog("ERROR: Fix failed. Aborting.");
@@ -203,10 +268,12 @@ export default function Tickets() {
       if (!confirm("Rollback this fix? Status will revert to 'Open'.")) return;
       
       const db = getDB();
+      let rolledBackTicket: Ticket | undefined;
+      
       const newTickets = db.tickets.map(t => {
           if (t.id === ticket.id && t.backupData) {
               const backup = JSON.parse(t.backupData);
-              return {
+              rolledBackTicket = {
                   ...t,
                   status: 'open',
                   resolvedAt: undefined,
@@ -215,6 +282,7 @@ export default function Tickets() {
                   // Keep logs but mark as rolled back
                   fixLogs: [...(t.fixLogs || []), `[${new Date().toLocaleTimeString()}] ROLLBACK EXECUTED BY ADMIN.`]
               } as Ticket;
+              return rolledBackTicket;
           }
           return t;
       });
@@ -222,6 +290,8 @@ export default function Tickets() {
       db.tickets = newTickets;
       saveDB(db);
       setTickets(newTickets);
+      
+      if (rolledBackTicket) syncToCloud([rolledBackTicket]);
       alert("Ticket rolled back successfully.");
   };
 
@@ -231,6 +301,9 @@ export default function Tickets() {
       db.tickets = db.tickets.filter(t => t.id !== id);
       saveDB(db);
       setTickets(db.tickets);
+      // Currently server template doesn't support DELETE /api/tickets/:id, so this is local only removal or needs soft delete
+      // Implementing soft delete would require changing the whole structure to sync _deleted.
+      // For now, we accept local delete logic for tickets unless critical.
   };
 
   const openAdd = () => {
@@ -264,11 +337,23 @@ export default function Tickets() {
           <h2 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
             <TicketIcon className="text-brand-600" /> Ticket System
           </h2>
-          <p className="text-slate-500 text-sm">Track issues, solve bugs, and manage requests.</p>
+          <p className="text-slate-500 text-sm flex items-center gap-2">
+              Track issues, solve bugs, and manage requests.
+              {dataSource === 'cloud' ? (
+                  <span className="text-green-600 flex items-center gap-1 text-xs font-bold bg-green-50 px-2 py-0.5 rounded"><Cloud size={10}/> Cloud Synced</span>
+              ) : (
+                  <span className="text-amber-600 flex items-center gap-1 text-xs font-bold bg-amber-50 px-2 py-0.5 rounded"><CloudOff size={10}/> Local Mode</span>
+              )}
+          </p>
         </div>
-        <button onClick={openAdd} className="flex items-center gap-2 px-4 py-2 bg-slate-900 text-white font-medium rounded-lg hover:bg-slate-800 transition shadow-lg">
-            <Plus size={18} /> New Ticket
-        </button>
+        <div className="flex gap-2">
+            <button onClick={refreshTickets} disabled={isSyncing} className="p-2 border rounded-lg hover:bg-slate-50 transition" title="Sync Now">
+                <RefreshCw size={18} className={isSyncing ? "animate-spin" : ""} />
+            </button>
+            <button onClick={openAdd} className="flex items-center gap-2 px-4 py-2 bg-slate-900 text-white font-medium rounded-lg hover:bg-slate-800 transition shadow-lg">
+                <Plus size={18} /> New Ticket
+            </button>
+        </div>
       </div>
 
       {/* TABS */}

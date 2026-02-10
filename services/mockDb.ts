@@ -170,7 +170,7 @@ const INITIAL_DB: DBSchema = {
   aiAgents: DEFAULT_AGENTS, 
   config: {
     googleClientId: '417959019304-kdsk1t0rr6l9gukogsmrpavip31fj5f6.apps.googleusercontent.com', 
-    backendUrl: 'https://copy-of-finalpaydone-id-debt-consultant-417959019304.asia-southeast2.run.app', 
+    backendUrl: 'https://api.cosger.online', 
     gcpSqlInstance: 'gen-lang-client-0662447520:asia-southeast2:paydone201190',
     dbUser: 'postgres',
     dbPass: 'Abasmallah_12', 
@@ -236,6 +236,15 @@ export const getDB = (): DBSchema => {
     return INITIAL_DB;
   }
   const parsed = JSON.parse(stored);
+  
+  // Enforce the provided server URL as the source of truth (STRICT)
+  const targetServerUrl = 'https://api.cosger.online';
+  if (parsed.config.backendUrl !== targetServerUrl) {
+      console.log(`[STRICT] Correcting Backend URL to: ${targetServerUrl}`);
+      parsed.config.backendUrl = targetServerUrl;
+      saveDB(parsed);
+  }
+
   // Migration Checks
   if (!parsed.aiAgents || parsed.aiAgents.length === 0) { 
       parsed.aiAgents = DEFAULT_AGENTS; 
@@ -243,21 +252,6 @@ export const getDB = (): DBSchema => {
   }
   if (!parsed.config) {
       parsed.config = INITIAL_DB.config;
-      saveDB(parsed);
-  }
-  
-  // V45 Migration: Enforce new Backend URL if on localhost or old default
-  const newUrl = 'https://copy-of-finalpaydone-id-debt-consultant-417959019304.asia-southeast2.run.app';
-  if (!parsed.config.backendUrl || parsed.config.backendUrl.includes('localhost') || parsed.config.backendUrl.includes('run.app')) {
-      if (parsed.config.backendUrl !== newUrl) {
-          console.log("[Migration] Updating Backend URL to latest Cloud Run instance");
-          parsed.config.backendUrl = newUrl;
-          saveDB(parsed);
-      }
-  }
-  
-  if (!parsed.config.aiModel || parsed.config.aiModel.includes('001') || parsed.config.aiModel.includes('1.5')) {
-      parsed.config.aiModel = 'gemini-3-flash-preview';
       saveDB(parsed);
   }
   

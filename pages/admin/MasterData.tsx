@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect } from 'react';
-import { Plus, Edit2, Trash2, Save, X, Building2, Percent, Settings, Key, Lock, Loader2, Link as LinkIcon, Globe, FileCode, Users, Search, Shield, Eye, Skull, RefreshCcw, UserX, UserCheck, TrendingDown, AlertTriangle, Cloud, CloudOff } from 'lucide-react';
+import { Plus, Edit2, Trash2, Save, X, Building2, Percent, Settings, Key, Lock, Loader2, Link as LinkIcon, Globe, FileCode, Users, Search, Shield, Eye, Skull, RefreshCcw, UserX, UserCheck, TrendingDown, AlertTriangle, Cloud, CloudOff, Target } from 'lucide-react';
 import { getConfig, saveConfig, getAllUsers, getUserData, updateUser } from '../../services/mockDb';
 import { User, DebtItem } from '../../types';
 import { formatCurrency } from '../../services/financeUtils';
@@ -14,15 +14,15 @@ interface BankData {
 }
 
 export default function MasterData() {
-  const [activeTab, setActiveTab] = useState<'users' | 'banks' | 'types' | 'config'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'banks'>('users');
   const [isLoading, setIsLoading] = useState(false);
 
-  // --- BANK DATA STATE ---
+  // BANK DATA STATE
   const [banks, setBanks] = useState<BankData[]>([]);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [formData, setFormData] = useState<Partial<BankData>>({});
 
-  // --- USER DATA STATE ---
+  // USER DATA STATE
   const [users, setUsers] = useState<any[]>([]);
   const [userFilter, setUserFilter] = useState('');
   const [userLoading, setUserLoading] = useState(false);
@@ -31,30 +31,13 @@ export default function MasterData() {
   const [userDebts, setUserDebts] = useState<DebtItem[]>([]);
   const [inspectLoading, setInspectLoading] = useState(false);
 
-  // --- CONFIG STATE ---
-  const [sysConfig, setSysConfig] = useState({
-      geminiApiKey: '',
-      backendUrl: '', 
-      sourceCodeUrl: '',
-      isSaving: false
-  });
-
   useEffect(() => {
-      // Load local config on mount
-      const conf = getConfig();
-      setSysConfig(prev => ({ 
-          ...prev, 
-          geminiApiKey: conf.geminiApiKey || '',
-          backendUrl: conf.backendUrl || '', 
-          sourceCodeUrl: conf.sourceCodeUrl || '' 
-      }));
-      
       // Initial Fetch based on Tab
       if (activeTab === 'banks') fetchBanks();
       if (activeTab === 'users') fetchUsers();
   }, [activeTab]);
 
-  // --- HELPERS ---
+  // HELPERS
   const getHeaders = () => {
       const token = localStorage.getItem('paydone_session_token') || '';
       return {
@@ -63,14 +46,13 @@ export default function MasterData() {
       };
   };
 
-  // --- USER MANAGEMENT LOGIC ---
+  // USER MANAGEMENT LOGIC
   const fetchUsers = async () => {
       setUserLoading(true);
       const config = getConfig();
       const baseUrl = config.backendUrl?.replace(/\/$/, '') || '';
 
       if (baseUrl) {
-          // CLOUD MODE
           try {
               const res = await fetch(`${baseUrl}/api/admin/users`, {
                   headers: getHeaders()
@@ -85,11 +67,9 @@ export default function MasterData() {
                   setUsers(enriched);
                   setDataSource('cloud');
               } else {
-                  console.warn("Failed to fetch users from cloud, falling back to local.");
                   fetchUsersLocal();
               }
           } catch (e) {
-              console.error("API Error fetching users:", e);
               fetchUsersLocal();
           }
       } else {
@@ -125,7 +105,7 @@ export default function MasterData() {
                   headers: getHeaders(),
                   body: JSON.stringify({ status: newStatus })
               });
-              fetchUsers(); // Reload from cloud
+              fetchUsers();
           } catch (e) {
               alert("Failed to update status on server.");
           }
@@ -152,7 +132,6 @@ export default function MasterData() {
                   const data = await res.json();
                   setUserDebts(data.debts || []);
               } else {
-                  // Fallback
                   const data = getUserData(user.id);
                   setUserDebts(data.debts);
               }
@@ -175,7 +154,7 @@ export default function MasterData() {
       const baseUrl = config.backendUrl?.replace(/\/$/, '') || '';
       
       if (!baseUrl) {
-          alert("Backend URL not configured. Cannot kill session.");
+          alert("Backend URL not configured.");
           return;
       }
 
@@ -187,10 +166,10 @@ export default function MasterData() {
           });
 
           if (res.ok) {
-              alert("Session KILLED. User will be logged out immediately.");
+              alert("Session KILLED.");
           } else {
               const err = await res.json();
-              alert("Failed to kill session: " + err.error);
+              alert("Failed: " + err.error);
           }
       } catch (e: any) {
           alert("Error: " + e.message);
@@ -198,7 +177,7 @@ export default function MasterData() {
   };
 
   const handleResetUser = async (user: User) => {
-      if (!confirm(`Hapus SEMUA data transaksi untuk user ${user.username}? Tindakan ini tidak dapat dibatalkan.`)) return;
+      if (!confirm(`Hapus SEMUA data transaksi untuk user ${user.username}?`)) return;
       
       const config = getConfig();
       const baseUrl = config.backendUrl?.replace(/\/$/, '') || '';
@@ -231,7 +210,7 @@ export default function MasterData() {
     u.email.toLowerCase().includes(userFilter.toLowerCase())
   );
 
-  // --- BANK LOGIC ---
+  // BANK LOGIC
   const fetchBanks = async () => {
       setIsLoading(true);
       const config = getConfig();
@@ -303,120 +282,122 @@ export default function MasterData() {
     } catch (e) { alert("Gagal menghapus."); } finally { setIsLoading(false); }
   };
 
-  const handleSaveSysConfig = async (e: React.FormEvent) => {
-      e.preventDefault();
-      setSysConfig(prev => ({ ...prev, isSaving: true }));
-      try {
-          saveConfig({ 
-              geminiApiKey: sysConfig.geminiApiKey,
-              backendUrl: sysConfig.backendUrl,
-              sourceCodeUrl: sysConfig.sourceCodeUrl
-          });
-          const targetUrl = (sysConfig.backendUrl || getConfig().backendUrl || '').replace(/\/$/, '');
-          if (targetUrl) {
-              await fetch(`${targetUrl}/api/sync`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                      appSettings: { 
-                          gemini_api_key: sysConfig.geminiApiKey,
-                          backend_url: sysConfig.backendUrl, 
-                          source_code_url: sysConfig.sourceCodeUrl,
-                          updated_at: new Date().toISOString()
-                      }
-                  })
-              });
-              alert("Konfigurasi disimpan ke Cloud & Local!");
-          } else {
-              alert("Disimpan ke Local.");
-          }
-      } catch (err) { alert("Gagal cloud sync: " + err); } finally { setSysConfig(prev => ({ ...prev, isSaving: false })); }
-  };
-
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center">
+    <div className="space-y-6 animate-fade-in">
+      
+      {/* Page Header */}
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900">Master Data & Users</h2>
-          <p className="text-slate-500 text-sm">Centralized management for application resources.</p>
+          <h2 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-3">
+              <Users className="text-brand-600" size={28}/> Resources Management
+          </h2>
+          <p className="text-slate-500 text-sm font-medium mt-1">Kelola akun pengguna dan mitra perbankan sistem.</p>
         </div>
-        {activeTab === 'banks' && (
-            <button onClick={() => { setFormData({ name: '', promoRate: 0, fixedYear: 1, type: 'KPR' }); setIsFormOpen(true); }} className="flex items-center gap-2 px-4 py-2 bg-slate-900 text-white font-medium rounded-lg hover:bg-slate-800 transition shadow-lg">
-                <Plus size={18} /> Tambah Bank
-            </button>
-        )}
+        <div className="flex gap-3">
+             <div className={`px-4 py-2 rounded-xl border flex items-center gap-2 text-xs font-black uppercase tracking-wider ${dataSource === 'cloud' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                {dataSource === 'cloud' ? <Cloud size={16}/> : <CloudOff size={16}/>}
+                Source: {dataSource === 'cloud' ? 'Cloud SQL' : 'Local Mock'}
+            </div>
+            {activeTab === 'banks' && (
+                <button onClick={() => { setFormData({ name: '', promoRate: 0, fixedYear: 1, type: 'KPR' }); setIsFormOpen(true); }} className="flex items-center gap-2 px-5 py-2.5 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition shadow-xl transform active:scale-95">
+                    <Plus size={18} /> Partner
+                </button>
+            )}
+        </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex border-b border-slate-200">
-        <button onClick={() => setActiveTab('users')} className={`px-6 py-3 text-sm font-medium border-b-2 transition ${activeTab === 'users' ? 'border-brand-600 text-brand-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>User Management</button>
-        <button onClick={() => setActiveTab('banks')} className={`px-6 py-3 text-sm font-medium border-b-2 transition ${activeTab === 'banks' ? 'border-brand-600 text-brand-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>Bank Partner</button>
-        <button onClick={() => setActiveTab('config')} className={`px-6 py-3 text-sm font-medium border-b-2 transition ${activeTab === 'config' ? 'border-brand-600 text-brand-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>System Config</button>
+      {/* Tabs Professional UI */}
+      <div className="flex bg-white p-1.5 rounded-2xl border border-slate-200 w-fit">
+        <button onClick={() => setActiveTab('users')} className={`px-8 py-2.5 text-xs font-black uppercase tracking-widest rounded-xl transition-all ${activeTab === 'users' ? 'bg-slate-900 text-white shadow-lg' : 'text-slate-500 hover:bg-slate-50'}`}>User Base</button>
+        <button onClick={() => setActiveTab('banks')} className={`px-8 py-2.5 text-xs font-black uppercase tracking-widest rounded-xl transition-all ${activeTab === 'banks' ? 'bg-slate-900 text-white shadow-lg' : 'text-slate-500 hover:bg-slate-50'}`}>Bank Partners</button>
       </div>
 
-      {/* Content */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      {/* Content Area */}
+      <div className="bg-white rounded-[2rem] border border-slate-200 shadow-sm overflow-hidden min-h-[500px]">
         
         {/* USERS TAB */}
         {activeTab === 'users' && (
             <div>
-                <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
-                    <div className="relative flex-1 max-w-md">
-                        <Search className="absolute left-3 top-2.5 text-slate-400" size={18} />
+                <div className="p-6 border-b border-slate-100 flex gap-4 bg-slate-50/50">
+                    <div className="relative flex-1 max-w-md group">
+                        <Search className="absolute left-3 top-3 text-slate-400 group-focus-within:text-brand-600 transition-colors" size={18} />
                         <input 
                             type="text" 
-                            placeholder="Search users..." 
-                            className="w-full pl-10 pr-4 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-brand-500"
+                            placeholder="Cari user berdasarkan nama atau email..." 
+                            className="w-full pl-10 pr-4 py-2.5 border-2 border-slate-100 rounded-xl text-sm focus:outline-none focus:border-brand-500 transition-all font-medium"
                             value={userFilter}
                             onChange={(e) => setUserFilter(e.target.value)}
                         />
                     </div>
-                    <div className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-2 ${dataSource === 'cloud' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
-                        {dataSource === 'cloud' ? <Cloud size={14}/> : <CloudOff size={14}/>}
-                        Source: {dataSource === 'cloud' ? 'Cloud SQL' : 'Local Fallback'}
-                    </div>
                 </div>
 
                 {userLoading ? (
-                    <div className="p-12 text-center text-slate-400 flex flex-col items-center"><Loader2 className="animate-spin mb-2" size={32} /><p>Loading user data...</p></div>
+                    <div className="p-20 text-center text-slate-400 flex flex-col items-center"><Loader2 className="animate-spin mb-4 text-brand-600" size={40} /><p className="font-bold">Syncing user database...</p></div>
                 ) : (
-                    <table className="w-full text-sm text-left">
-                        <thead className="bg-white text-slate-500 border-b">
-                            <tr>
-                                <th className="px-6 py-4 font-semibold">User</th>
-                                <th className="px-6 py-4 font-semibold">Role</th>
-                                <th className="px-6 py-4 font-semibold">Debt Load</th>
-                                <th className="px-6 py-4 font-semibold">DSR Score</th>
-                                <th className="px-6 py-4 font-semibold">Status</th>
-                                <th className="px-6 py-4 font-semibold text-right">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                            {filteredUsers.map(user => (
-                                <tr key={user.id} className="hover:bg-slate-50 transition">
-                                    <td className="px-6 py-4">
-                                        <div className="flex flex-col"><span className="font-bold text-slate-900">{user.username}</span><span className="text-xs text-slate-500">{user.email}</span></div>
-                                    </td>
-                                    <td className="px-6 py-4"><span className="flex items-center gap-1">{user.role === 'admin' && <Shield size={14} className="text-purple-600" />}<span className="capitalize">{user.role}</span></span></td>
-                                    <td className="px-6 py-4"><div className="font-mono font-medium text-slate-700">{formatCurrency(user.totalDebt)}</div><div className="text-[10px] text-slate-400">Inc: {formatCurrency(user.totalIncome)}</div></td>
-                                    <td className="px-6 py-4"><span className={`px-2 py-1 rounded text-xs font-bold ${user.dsr > 50 ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>{user.dsr.toFixed(1)}%</span></td>
-                                    <td className="px-6 py-4"><span className={`px-2 py-1 rounded-full text-xs font-bold uppercase ${user.status === 'active' ? 'bg-green-50 text-green-600' : 'bg-red-50 text-red-600'}`}>{user.status}</span></td>
-                                    <td className="px-6 py-4 text-right">
-                                        <div className="flex justify-end gap-2">
-                                            {user.role !== 'admin' && (
-                                                <>
-                                                    <button onClick={() => handleInspectUser(user)} className="p-2 text-blue-600 hover:bg-blue-50 rounded border border-blue-100" title="Inspect"><Eye size={16}/></button>
-                                                    <button onClick={() => handleKillSession(user)} className="p-2 text-red-600 hover:bg-red-50 rounded border border-red-100" title="Kill Session"><Skull size={16}/></button>
-                                                    <button onClick={() => handleResetUser(user)} className="p-2 text-amber-600 hover:bg-amber-50 rounded border border-amber-100" title="Reset Data"><RefreshCcw size={16}/></button>
-                                                    <button onClick={() => toggleUserStatus(user)} className="p-2 text-slate-600 hover:bg-slate-100 rounded border border-slate-200" title="Toggle Status">{user.status === 'active' ? <UserX size={16}/> : <UserCheck size={16}/>}</button>
-                                                </>
-                                            )}
-                                        </div>
-                                    </td>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-sm text-left">
+                            <thead className="bg-white text-slate-400 border-b border-slate-100">
+                                <tr>
+                                    <th className="px-8 py-5 font-black uppercase tracking-widest text-[10px]">User Profile</th>
+                                    <th className="px-6 py-5 font-black uppercase tracking-widest text-[10px]">Access Role</th>
+                                    <th className="px-6 py-5 font-black uppercase tracking-widest text-[10px]">Financial Load</th>
+                                    <th className="px-6 py-5 font-black uppercase tracking-widest text-[10px]">DSR Score</th>
+                                    <th className="px-6 py-5 font-black uppercase tracking-widest text-[10px]">Status</th>
+                                    <th className="px-8 py-5 font-black uppercase tracking-widest text-[10px] text-right">Actions</th>
                                 </tr>
-                            ))}
-                        </tbody>
-                    </table>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                                {filteredUsers.map(user => (
+                                    <tr key={user.id} className="hover:bg-slate-50/80 transition-colors group">
+                                        <td className="px-8 py-5">
+                                            <div className="flex items-center gap-4">
+                                                <div className="h-10 w-10 rounded-xl bg-slate-100 flex items-center justify-center font-black text-slate-400 group-hover:bg-brand-50 group-hover:text-brand-600 transition-colors">
+                                                    {user.username.charAt(0).toUpperCase()}
+                                                </div>
+                                                <div className="flex flex-col">
+                                                    <span className="font-bold text-slate-900 group-hover:text-brand-700 transition-colors">{user.username}</span>
+                                                    <span className="text-[10px] font-mono text-slate-400">{user.email}</span>
+                                                </div>
+                                            </div>
+                                        </td>
+                                        <td className="px-6 py-5">
+                                            <span className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase border flex items-center gap-1.5 w-fit ${user.role === 'admin' ? 'bg-purple-50 text-purple-700 border-purple-100' : 'bg-blue-50 text-blue-700 border-blue-100'}`}>
+                                                {user.role === 'admin' ? <Shield size={12} /> : <Users size={12} />}
+                                                {user.role}
+                                            </span>
+                                        </td>
+                                        <td className="px-6 py-5">
+                                            <div className="font-black text-slate-700">{formatCurrency(user.totalDebt)}</div>
+                                            <div className="text-[9px] font-bold text-slate-400 uppercase">Inc: {formatCurrency(user.totalIncome)}</div>
+                                        </td>
+                                        <td className="px-6 py-5">
+                                            <div className="flex flex-col gap-1">
+                                                <span className={`text-xs font-black ${user.dsr > 50 ? 'text-red-600' : 'text-green-600'}`}>{user.dsr.toFixed(1)}%</span>
+                                                <div className="w-16 h-1 bg-slate-100 rounded-full overflow-hidden">
+                                                    <div className={`h-full transition-all duration-1000 ${user.dsr > 50 ? 'bg-red-500' : 'bg-green-500'}`} style={{width: `${Math.min(100, user.dsr)}%`}}></div>
+                                                </div>
+                                            </div>
+                                        </td>
+                                        <td className="px-6 py-5">
+                                            <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider ${user.status === 'active' ? 'bg-green-50 text-green-600 border border-green-100' : 'bg-red-50 text-red-600 border border-red-100'}`}>{user.status}</span>
+                                        </td>
+                                        <td className="px-8 py-5 text-right">
+                                            <div className="flex justify-end gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                {user.role !== 'admin' && (
+                                                    <>
+                                                        <button onClick={() => handleInspectUser(user)} className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg border border-transparent hover:border-blue-100 transition-all" title="Inspect"><Eye size={16}/></button>
+                                                        <button onClick={() => handleKillSession(user)} className="p-2 text-red-600 hover:bg-red-50 rounded-lg border border-transparent hover:border-red-100 transition-all" title="Kill Session"><Skull size={16}/></button>
+                                                        <button onClick={() => handleResetUser(user)} className="p-2 text-amber-600 hover:bg-amber-50 rounded-lg border border-transparent hover:border-amber-100 transition-all" title="Reset Data"><RefreshCcw size={16}/></button>
+                                                        <button onClick={() => toggleUserStatus(user)} className="p-2 text-slate-500 hover:bg-slate-200 rounded-lg border border-transparent hover:border-slate-300 transition-all" title="Toggle Status">{user.status === 'active' ? <UserX size={16}/> : <UserCheck size={16}/>}</button>
+                                                    </>
+                                                )}
+                                            </div>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
                 )}
             </div>
         )}
@@ -424,110 +405,139 @@ export default function MasterData() {
         {/* BANKS TAB */}
         {activeTab === 'banks' && (
           <div className="relative">
-              {isLoading && <div className="absolute inset-0 bg-white/50 z-10 flex items-center justify-center"><Loader2 className="animate-spin text-brand-600"/></div>}
+              {isLoading && <div className="absolute inset-0 bg-white/50 z-10 flex items-center justify-center backdrop-blur-sm"><Loader2 className="animate-spin text-brand-600" size={40}/></div>}
               <table className="w-full text-sm text-left">
-                <thead className="text-xs text-slate-500 uppercase bg-slate-50 border-b border-slate-100">
+                <thead className="bg-white text-slate-400 border-b border-slate-100">
                   <tr>
-                    <th className="px-6 py-4 font-semibold">Nama Bank</th>
-                    <th className="px-6 py-4 font-semibold">Produk</th>
-                    <th className="px-6 py-4 font-semibold">Bunga Promo (%)</th>
-                    <th className="px-6 py-4 font-semibold">Masa Fixed (Thn)</th>
-                    <th className="px-6 py-4 font-semibold text-right">Aksi</th>
+                    <th className="px-8 py-5 font-black uppercase tracking-widest text-[10px]">Lending Institution</th>
+                    <th className="px-6 py-5 font-black uppercase tracking-widest text-[10px]">Product Category</th>
+                    <th className="px-6 py-5 font-black uppercase tracking-widest text-[10px]">Promo Rate</th>
+                    <th className="px-6 py-5 font-black uppercase tracking-widest text-[10px]">Fixed Tenure</th>
+                    <th className="px-8 py-5 font-black uppercase tracking-widest text-[10px] text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {banks.map((bank) => (
-                    <tr key={bank.id} className="hover:bg-slate-50 transition">
-                      <td className="px-6 py-4 font-medium text-slate-900 flex items-center gap-3">
-                        <div className="h-8 w-8 rounded bg-slate-100 flex items-center justify-center text-slate-500"><Building2 size={16} /></div>
+                    <tr key={bank.id} className="hover:bg-slate-50/80 transition-colors group">
+                      <td className="px-8 py-5 font-bold text-slate-900 flex items-center gap-4">
+                        <div className="h-10 w-10 rounded-xl bg-indigo-50 flex items-center justify-center text-indigo-600 shadow-sm border border-indigo-100 group-hover:bg-brand-600 group-hover:text-white transition-all"><Building2 size={18} /></div>
                         {bank.name}
                       </td>
-                      <td className="px-6 py-4"><span className="px-2 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">{bank.type}</span></td>
-                      <td className="px-6 py-4 text-brand-600 font-bold">{bank.promoRate}%</td>
-                      <td className="px-6 py-4">{bank.fixedYear} Tahun</td>
-                      <td className="px-6 py-4 text-right">
-                        <div className="flex justify-end gap-2">
-                          <button onClick={() => { setFormData(bank); setIsFormOpen(true); }} className="p-2 text-slate-400 hover:text-brand-600 hover:bg-brand-50 rounded-lg transition"><Edit2 size={16} /></button>
-                          <button onClick={() => handleDeleteBank(bank.id)} className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition"><Trash2 size={16} /></button>
+                      <td className="px-6 py-5">
+                          <span className="px-3 py-1 rounded-lg text-[10px] font-black uppercase bg-slate-100 text-slate-600 border border-slate-200">
+                              {bank.type}
+                          </span>
+                      </td>
+                      <td className="px-6 py-5"><div className="flex items-center gap-1.5 font-black text-brand-700 text-lg"><Percent size={14}/>{bank.promoRate}<span className="text-[10px] font-bold text-slate-400">P.A</span></div></td>
+                      <td className="px-6 py-5 text-slate-600 font-bold">{bank.fixedYear} Tahun</td>
+                      <td className="px-8 py-5 text-right">
+                        <div className="flex justify-end gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                          <button onClick={() => { setFormData(bank); setIsFormOpen(true); }} className="p-2 text-slate-400 hover:text-brand-600 bg-white border border-slate-100 rounded-lg hover:shadow-sm transition-all"><Edit2 size={16} /></button>
+                          <button onClick={() => handleDeleteBank(bank.id)} className="p-2 text-slate-400 hover:text-red-600 bg-white border border-slate-100 rounded-lg hover:shadow-sm transition-all"><Trash2 size={16} /></button>
                         </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              {banks.length === 0 && !isLoading && (
+                  <div className="p-20 text-center text-slate-400 italic">No bank partners registered.</div>
+              )}
           </div>
-        )}
-
-        {/* CONFIG TAB */}
-        {activeTab === 'config' && (
-            <div className="p-8 max-w-2xl">
-                <div className="flex items-start gap-4 mb-6 bg-blue-50 p-4 rounded-xl border border-blue-100">
-                    <Settings className="text-blue-600 mt-1" size={24} />
-                    <div>
-                        <h3 className="text-blue-900 font-bold text-lg">Konfigurasi API & Environment</h3>
-                        <p className="text-blue-700 text-sm mt-1">Atur endpoint server dan kunci rahasia (API Keys).</p>
-                    </div>
-                </div>
-                <form onSubmit={handleSaveSysConfig} className="space-y-6">
-                    <div>
-                        <label className="block text-sm font-bold text-slate-700 mb-2 flex items-center gap-2"><Globe size={16} className="text-brand-600"/> Backend API URL</label>
-                        <div className="relative"><input type="text" className="w-full pl-10 pr-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-brand-500 outline-none transition font-mono text-sm" placeholder="https://backend-app.run.app" value={sysConfig.backendUrl} onChange={e => setSysConfig({...sysConfig, backendUrl: e.target.value})} /><LinkIcon className="absolute left-3 top-3.5 text-slate-400" size={16} /></div>
-                    </div>
-                    <div>
-                        <label className="block text-sm font-bold text-slate-700 mb-2 flex items-center gap-2"><FileCode size={16} className="text-brand-600"/> Link View Server.js</label>
-                        <div className="relative"><input type="text" className="w-full pl-10 pr-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-brand-500 outline-none transition font-mono text-sm" placeholder="https://..." value={sysConfig.sourceCodeUrl} onChange={e => setSysConfig({...sysConfig, sourceCodeUrl: e.target.value})} /><LinkIcon className="absolute left-3 top-3.5 text-slate-400" size={16} /></div>
-                    </div>
-                    <div>
-                        <label className="block text-sm font-bold text-slate-700 mb-2 flex items-center gap-2"><Key size={16} className="text-brand-600"/> Gemini API Key</label>
-                        <div className="relative"><input type="password" className="w-full pl-10 pr-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-brand-500 outline-none transition font-mono text-sm" placeholder="AIzaSy..." value={sysConfig.geminiApiKey} onChange={e => setSysConfig({...sysConfig, geminiApiKey: e.target.value})} /><Lock className="absolute left-3 top-3.5 text-slate-400" size={16} /></div>
-                    </div>
-                    <div className="pt-4 border-t border-slate-100 flex justify-end"><button type="submit" disabled={sysConfig.isSaving} className="px-6 py-3 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition flex items-center gap-2 disabled:opacity-70"><Save size={18} /> {sysConfig.isSaving ? 'Menyimpan...' : 'Simpan & Sync Konfigurasi'}</button></div>
-                </form>
-            </div>
         )}
       </div>
 
-      {/* INSPECTION MODAL */}
+      {/* INSPECTION MODAL (STAYS SAME LOGIC) */}
       {selectedUser && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-              <div className="bg-white rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden max-h-[80vh] flex flex-col">
-                  <div className="bg-slate-900 p-6 flex justify-between items-start text-white">
-                      <div><h3 className="text-xl font-bold flex items-center gap-2"><Shield size={20} className="text-brand-400"/> Inspector: {selectedUser.username}</h3><p className="text-slate-400 text-sm">{selectedUser.email} • ID: {selectedUser.id}</p></div>
-                      <button onClick={() => setSelectedUser(null)} className="text-slate-400 hover:text-white"><X size={24}/></button>
-                  </div>
-                  <div className="p-6 overflow-y-auto custom-scrollbar space-y-6">
-                      <div className="grid grid-cols-3 gap-4">
-                          <div className="p-4 bg-red-50 rounded-xl border border-red-100 text-center"><p className="text-xs text-red-600 font-bold uppercase">Total Hutang</p><p className="text-lg font-black text-slate-900">{formatCurrency(selectedUser.totalDebt)}</p></div>
-                          <div className="p-4 bg-green-50 rounded-xl border border-green-100 text-center"><p className="text-xs text-green-600 font-bold uppercase">Income</p><p className="text-lg font-black text-slate-900">{formatCurrency(selectedUser.totalIncome)}</p></div>
-                          <div className="p-4 bg-blue-50 rounded-xl border border-blue-100 text-center"><p className="text-xs text-blue-600 font-bold uppercase">DSR Status</p><p className={`text-lg font-black ${selectedUser.dsr > 50 ? 'text-red-600' : 'text-slate-900'}`}>{selectedUser.dsr.toFixed(1)}%</p></div>
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 backdrop-blur-md p-4 animate-fade-in">
+              <div className="bg-white rounded-[2.5rem] w-full max-w-2xl shadow-2xl overflow-hidden max-h-[85vh] flex flex-col border border-white/20">
+                  <div className="bg-slate-950 p-8 flex justify-between items-start text-white relative">
+                      <div className="absolute top-0 right-0 p-8 opacity-5"><Target size={120}/></div>
+                      <div className="relative z-10">
+                          <h3 className="text-2xl font-black tracking-tight flex items-center gap-3">
+                              <Shield size={24} className="text-brand-400"/> Financial Inspector
+                          </h3>
+                          <div className="mt-2 flex flex-col">
+                              <span className="text-lg font-bold">{selectedUser.username}</span>
+                              <span className="text-xs font-mono text-slate-500 uppercase tracking-widest">{selectedUser.email}</span>
+                          </div>
                       </div>
+                      <button onClick={() => setSelectedUser(null)} className="p-2 bg-white/10 hover:bg-white/20 text-slate-400 hover:text-white rounded-full transition-all"><X size={24}/></button>
+                  </div>
+                  
+                  <div className="p-8 overflow-y-auto custom-scrollbar space-y-8">
+                      <div className="grid grid-cols-3 gap-6">
+                          <div className="p-5 bg-red-50/50 rounded-3xl border-2 border-red-100 text-center group hover:bg-red-50 transition-colors">
+                              <p className="text-[10px] text-red-400 font-black uppercase mb-1 tracking-widest">Liability</p>
+                              <p className="text-xl font-black text-red-600">{formatCurrency(selectedUser.totalDebt)}</p>
+                          </div>
+                          <div className="p-5 bg-green-50/50 rounded-3xl border-2 border-green-100 text-center group hover:bg-green-50 transition-colors">
+                              <p className="text-[10px] text-green-400 font-black uppercase mb-1 tracking-widest">Income</p>
+                              <p className="text-xl font-black text-green-600">{formatCurrency(selectedUser.totalIncome)}</p>
+                          </div>
+                          <div className="p-5 bg-blue-50/50 rounded-3xl border-2 border-blue-100 text-center group hover:bg-blue-50 transition-colors">
+                              <p className="text-[10px] text-blue-400 font-black uppercase mb-1 tracking-widest">Health Score</p>
+                              <p className={`text-xl font-black ${selectedUser.dsr > 50 ? 'text-red-600' : 'text-blue-900'}`}>{selectedUser.dsr.toFixed(1)}%</p>
+                          </div>
+                      </div>
+
                       <div>
-                          <h4 className="font-bold text-slate-800 mb-3 flex items-center gap-2"><TrendingDown size={18}/> Detail Hutang (Realtime)</h4>
-                          {inspectLoading ? <div className="text-center py-8"><Loader2 className="animate-spin mx-auto"/> Fetching data...</div> : userDebts.length === 0 ? <p className="text-sm text-slate-400 italic">User ini tidak memiliki data hutang.</p> : (
-                              <div className="space-y-2">{userDebts.map(debt => (<div key={debt.id} className="flex justify-between items-center p-3 bg-white border border-slate-200 rounded-lg"><div><p className="font-bold text-slate-900 text-sm">{debt.name}</p><p className="text-xs text-slate-500">{debt.bankName || 'Lending'} • {debt.type}</p></div><div className="text-right"><p className="font-mono font-bold text-sm text-red-600">{formatCurrency(debt.remainingPrincipal)}</p><p className="text-[10px] text-slate-400">Cicilan: {formatCurrency(debt.monthlyPayment)}</p></div></div>))}</div>
+                          <h4 className="font-black text-slate-900 mb-4 flex items-center gap-2 uppercase tracking-widest text-xs border-b pb-2 border-slate-100"><TrendingDown size={18} className="text-slate-400"/> Active Debt Contracts</h4>
+                          {inspectLoading ? (
+                              <div className="text-center py-12 flex flex-col items-center gap-4"><Loader2 className="animate-spin text-brand-600" size={32}/><p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Scanning Cloud Records...</p></div>
+                          ) : userDebts.length === 0 ? (
+                              <div className="p-8 bg-slate-50 rounded-2xl text-center text-slate-400 text-sm border-2 border-dashed border-slate-200 font-bold uppercase tracking-widest">Clean Profile: No Debts</div>
+                          ) : (
+                              <div className="space-y-3">
+                                  {userDebts.map(debt => (
+                                      <div key={debt.id} className="flex justify-between items-center p-5 bg-white border-2 border-slate-50 hover:border-brand-100 rounded-2xl shadow-sm transition-all group">
+                                          <div>
+                                              <p className="font-black text-slate-900 group-hover:text-brand-700 transition-colors">{debt.name}</p>
+                                              <div className="flex gap-2 mt-1">
+                                                  <span className="text-[9px] font-black uppercase bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">{debt.bankName || 'Private'}</span>
+                                                  <span className="text-[9px] font-black uppercase bg-brand-50 text-brand-600 px-1.5 py-0.5 rounded">{debt.type}</span>
+                                              </div>
+                                          </div>
+                                          <div className="text-right">
+                                              <p className="font-mono font-black text-red-600">{formatCurrency(debt.remainingPrincipal)}</p>
+                                              <p className="text-[10px] font-bold text-slate-400 uppercase mt-0.5 tracking-tight">Setoran: {formatCurrency(debt.monthlyPayment)}</p>
+                                          </div>
+                                      </div>
+                                  ))}
+                              </div>
                           )}
                       </div>
-                      {selectedUser.dsr > 50 && (<div className="bg-amber-50 p-4 rounded-xl border border-amber-200 flex items-start gap-3"><AlertTriangle className="text-amber-600 flex-shrink-0" size={20} /><div><h5 className="font-bold text-amber-800 text-sm">Rekomendasi Admin</h5><p className="text-xs text-amber-700 mt-1">User ini memiliki rasio hutang tinggi.</p></div></div>)}
+
+                      {selectedUser.dsr > 50 && (
+                          <div className="bg-amber-950 p-6 rounded-3xl border border-amber-900 flex items-start gap-4 shadow-xl">
+                              <div className="p-2 bg-amber-500 rounded-xl animate-pulse"><AlertTriangle className="text-white" size={24} /></div>
+                              <div>
+                                  <h5 className="font-black text-amber-50 text-sm uppercase tracking-widest mb-1">Administrative Alert</h5>
+                                  <p className="text-xs text-amber-200/70 leading-relaxed">Rasio hutang sangat tinggi (DSR > 50%). Batasi akses ke penambahan hutang baru atau fitur leverage lainnya untuk melindungi ekosistem.</p>
+                              </div>
+                          </div>
+                      )}
                   </div>
               </div>
           </div>
       )}
 
-      {/* BANK MODAL */}
+      {/* BANK MODAL (STAYS SAME LOGIC) */}
       {isFormOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-          <div className="bg-white rounded-xl w-full max-w-md p-6 shadow-2xl">
-            <div className="flex justify-between items-center mb-6">
-              <h3 className="text-lg font-bold text-slate-900">{formData.id ? 'Edit Bank' : 'Tambah Bank Baru'}</h3>
-              <button onClick={() => setIsFormOpen(false)} className="text-slate-400 hover:text-slate-600"><X size={24} /></button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-md p-4 animate-fade-in">
+          <div className="bg-white rounded-[2.5rem] w-full max-w-md p-8 shadow-2xl border border-white/20">
+            <div className="flex justify-between items-center mb-8">
+              <h3 className="text-2xl font-black text-slate-900 tracking-tight">{formData.id ? 'Edit Partner' : 'New Bank Partner'}</h3>
+              <button onClick={() => setIsFormOpen(false)} className="p-2 hover:bg-slate-50 rounded-full transition-colors text-slate-400 hover:text-slate-600"><X size={24} /></button>
             </div>
-            <form onSubmit={handleSaveBank} className="space-y-4">
-              <div><label className="block text-sm font-medium text-slate-700 mb-1">Nama Bank</label><input type="text" required className="w-full border border-slate-300 rounded-lg px-4 py-2" value={formData.name || ''} onChange={e => setFormData({...formData, name: e.target.value})} /></div>
+            <form onSubmit={handleSaveBank} className="space-y-6">
+              <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-1.5 tracking-widest">Partner Name</label><input type="text" required className="w-full border-2 border-slate-100 focus:border-brand-500 p-3.5 rounded-2xl outline-none font-bold transition-all" value={formData.name || ''} onChange={e => setFormData({...formData, name: e.target.value})} /></div>
               <div className="grid grid-cols-2 gap-4">
-                 <div><label className="block text-sm font-medium text-slate-700 mb-1">Tipe Produk</label><select className="w-full border border-slate-300 rounded-lg px-4 py-2" value={formData.type || 'KPR'} onChange={e => setFormData({...formData, type: e.target.value as any})}><option value="KPR">KPR</option><option value="KKB">KKB</option><option value="KTA">KTA</option></select></div>
-                 <div><label className="block text-sm font-medium text-slate-700 mb-1">Bunga Promo (%)</label><input type="number" step="0.1" className="w-full border border-slate-300 rounded-lg px-4 py-2" value={formData.promoRate || ''} onChange={e => setFormData({...formData, promoRate: Number(e.target.value)})} /></div>
+                 <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-1.5 tracking-widest">Category</label><select className="w-full border-2 border-slate-100 focus:border-brand-500 p-3.5 rounded-2xl outline-none font-bold bg-white transition-all" value={formData.type || 'KPR'} onChange={e => setFormData({...formData, type: e.target.value as any})}><option value="KPR">KPR (Home)</option><option value="KKB">KKB (Auto)</option><option value="KTA">KTA (Cash)</option></select></div>
+                 <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-1.5 tracking-widest">Promo Rate (%)</label><input type="number" step="0.1" className="w-full border-2 border-slate-100 focus:border-brand-500 p-3.5 rounded-2xl outline-none font-bold transition-all" value={formData.promoRate || ''} onChange={e => setFormData({...formData, promoRate: Number(e.target.value)})} /></div>
               </div>
-              <div className="pt-4 flex justify-end gap-2"><button type="button" onClick={() => setIsFormOpen(false)} className="px-4 py-2 bg-white border border-slate-300 text-slate-700 font-medium rounded-lg hover:bg-slate-50">Batal</button><button type="submit" disabled={isLoading} className="px-4 py-2 bg-slate-900 text-white font-medium rounded-lg hover:bg-slate-800 disabled:opacity-70">{isLoading ? 'Menyimpan...' : 'Simpan Data'}</button></div>
+              <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-1.5 tracking-widest">Fixed Tenure (Years)</label><input type="number" className="w-full border-2 border-slate-100 focus:border-brand-500 p-3.5 rounded-2xl outline-none font-bold transition-all" value={formData.fixedYear || ''} onChange={e => setFormData({...formData, fixedYear: Number(e.target.value)})} /></div>
+              <div className="pt-4 flex gap-3"><button type="button" onClick={() => setIsFormOpen(false)} className="flex-1 px-4 py-4 bg-slate-50 text-slate-500 font-bold rounded-2xl hover:bg-slate-100 transition-all text-sm uppercase tracking-widest">Cancel</button><button type="submit" disabled={isLoading} className="flex-1 px-4 py-4 bg-brand-600 text-white font-bold rounded-2xl hover:bg-brand-700 shadow-xl shadow-brand-100 transition-all transform active:scale-95 text-sm uppercase tracking-widest disabled:opacity-70">{isLoading ? 'Wait...' : 'Confirm'}</button></div>
             </form>
           </div>
         </div>
